@@ -1,0 +1,32 @@
+{
+  "scratch_root": "D:\\AgentScratch",
+  "retention_days": 7,
+  "grace_hours": 24,
+  "max_auto_recycle_gb": 5,
+  "runtime_zone_names": [
+    ".runtime",
+    "var",
+    "runtime"
+  ],
+  "allow_paths": [],
+  "allow_segments": [
+    [
+      "supabase",
+      ".temp"
+    ]
+  ],
+  "hold_paths": [],
+  "sweep_roots": [
+    {
+      "path": "~\\Desktop",
+      "depth": 2,
+      "action": "report"
+    },
+    {
+      "path": "~",
+      "depth": 1,
+      "action": "report"
+    }
+  ],
+  "root_guards": []
+}
