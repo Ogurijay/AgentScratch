@@ -11,8 +11,10 @@
 6. 初始化草稿区目录结构，并注册每日 08:30 的 Windows 计划任务 AgentScratch-sweep-daily。
 
 用法：
-    python scripts/install.py                                # 首次安装或幂等升级
-    python scripts/install.py --scratch-root D:\\AgentScratch # 指定草稿区路径
+    python scripts/install.py                                # 交互式安装（首次必问自动/手动选择草稿区路径）
+    python scripts/install.py --probe                        # 只探测本机磁盘、推荐路径与已装 Agent（JSON）
+    python scripts/install.py --auto                         # 用户确认使用自动推荐路径后执行
+    python scripts/install.py --scratch-root D:\\AgentScratch # 用户手动指定草稿区路径后执行
     python scripts/install.py --from-config <旧json路径>      # 从旧配置导入规则
     python scripts/install.py --sync-agents                  # 仅重新同步各 Agent 链接/锚点/Hook
     python scripts/install.py --enable-gemini-hook           # 同时为 Gemini CLI 写入 BeforeTool Hook
@@ -223,8 +225,129 @@ def build_auto_config(
     return cfg
 
 
+def get_drive_infos() -> list[dict]:
+    """返回本地固定磁盘及可用空间信息。"""
+    sys_drive = os.environ.get("SystemDrive", "C:").upper().rstrip("\\") + "\\"
+    infos: list[dict] = []
+    for d in detect_fixed_drives():
+        free_gb = 0.0
+        total_gb = 0.0
+        try:
+            u = shutil.disk_usage(d)
+            free_gb = round(u.free / (1024**3), 1)
+            total_gb = round(u.total / (1024**3), 1)
+        except OSError:
+            pass
+        infos.append(
+            {
+                "drive": d,
+                "is_system": d.upper() == sys_drive,
+                "free_gb": free_gb,
+                "total_gb": total_gb,
+            }
+        )
+    return infos
+
+
+def target_user_config_path() -> Path:
+    env_cfg = os.environ.get("AGENT_SCRATCH_CONFIG")
+    if env_cfg:
+        return Path(os.path.expanduser(env_cfg)).resolve()
+    return USER_CONFIG_PATH
+
+
+def is_interactive_stdin() -> bool:
+    """精确判断 stdin 是否为真实交互式控制台（规避 Windows 下 NUL 设备 isatty()==True 的坑）。"""
+    if not sys.stdin or not sys.stdin.isatty():
+        return False
+    if os.name == "nt":
+        try:
+            kernel32 = ctypes.windll.kernel32
+            h_stdin = kernel32.GetStdHandle(-10)  # STD_INPUT_HANDLE
+            mode = ctypes.c_uint32()
+            return bool(kernel32.GetConsoleMode(h_stdin, ctypes.byref(mode)))
+        except Exception:
+            return False
+    return True
+
+
+def prompt_scratch_root(recommended: str, drive_infos: list[dict]) -> str:
+    """首次安装或重置配置时强制向用户确认：自动选择推荐路径，还是手动指定路径。
+
+    非交互环境（例如 AI Agent 通过非交互终端执行）下绝不静默选盘，
+    而是输出本机磁盘与推荐路径并以退出码 2 中止，强制 Agent 先询问用户后再传入 --auto 或 --scratch-root。
+    """
+    drives_desc = [
+        f"  - {d['drive']}（{'系统盘，' if d['is_system'] else ''}剩余 {d['free_gb']} GB / 总计 {d['total_gb']} GB）"
+        for d in drive_infos
+    ]
+
+    def abort_non_interactive() -> None:
+        log("[需要用户确认] 首次安装或重置配置前，必须先询问用户选择草稿区路径（禁止静默选盘）。")
+        log("检测到本机固定磁盘：")
+        for line in drives_desc:
+            log(line)
+        log(f"自动推荐路径：{recommended}")
+        log("")
+        log("请向用户确认以下两种方式之一后重新运行：")
+        log(f'  1) 自动选择推荐路径（{recommended}）：运行 `python "{Path(__file__).resolve()}" --auto`')
+        log(f'  2) 手动指定路径：运行 `python "{Path(__file__).resolve()}" --scratch-root "<用户指定的绝对路径>"`')
+        sys.exit(2)
+
+    if not is_interactive_stdin():
+        abort_non_interactive()
+
+    log("\n=== 请选择 AgentScratch 草稿区存放位置 ===")
+    log("检测到本机固定磁盘：")
+    for line in drives_desc:
+        log(line)
+    log(f"\n  [1] 自动选择推荐路径（默认）：{recommended}")
+    log("  [2] 手动指定自定义绝对路径")
+    while True:
+        try:
+            choice = input("\n请输入选项 [1/2]（直接回车选 1，也可直接粘贴绝对路径）：").strip()
+        except EOFError:
+            abort_non_interactive()
+        if choice in ("", "1"):
+            return recommended
+        if choice == "2":
+            custom = input("请输入草稿区绝对路径（例如 D:\\MyScratch）：").strip().strip("\"'")
+            if re.match(r"^[a-zA-Z]:[\\/]", custom):
+                return os.path.normpath(custom)
+            log("路径无效：请输入带盘符的 Windows 绝对路径（例如 D:\\AgentScratch）。")
+            continue
+        raw = choice.strip("\"'")
+        if re.match(r"^[a-zA-Z]:[\\/]", raw):
+            return os.path.normpath(raw)
+        log("输入无效，请输入 1、2 或完整的 Windows 绝对路径。")
+
+
+def probe_environment() -> dict:
+    home = Path.home()
+    drives = detect_fixed_drives()
+    cfg_path = target_user_config_path()
+    detected_agents = []
+    for name, marker in (
+        ("claude", home / ".claude"),
+        ("codex", home / ".codex"),
+        ("antigravity_or_gemini", home / ".gemini"),
+        ("cursor", home / ".cursor"),
+    ):
+        if marker.exists():
+            detected_agents.append(name)
+    return {
+        "config_path": str(cfg_path),
+        "config_exists": cfg_path.exists(),
+        "current_scratch_root": load_config(cfg_path)["scratch_root"] if cfg_path.exists() else None,
+        "recommended_scratch_root": choose_default_scratch_root(drives),
+        "drives": get_drive_infos(),
+        "detected_agents": detected_agents,
+    }
+
+
 def ensure_user_config(args: argparse.Namespace) -> dict:
-    USER_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    cfg_path = target_user_config_path()
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
     if args.from_config:
         src = Path(os.path.expanduser(args.from_config)).resolve()
         data = json.loads(src.read_text(encoding="utf-8"))
@@ -232,12 +355,12 @@ def ensure_user_config(args: argparse.Namespace) -> dict:
             data["scratch_root"] = os.path.normpath(os.path.expanduser(args.scratch_root))
         if args.retention_days is not None:
             data["retention_days"] = args.retention_days
-        USER_CONFIG_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        log(f"[配置] 已从 {src} 导入至 {USER_CONFIG_PATH}")
-        return load_config(USER_CONFIG_PATH)
+        cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        log(f"[配置] 已从 {src} 导入至 {cfg_path}")
+        return load_config(cfg_path)
 
-    if USER_CONFIG_PATH.exists() and not args.reset_config:
-        cfg = load_config(USER_CONFIG_PATH)
+    if cfg_path.exists() and not args.reset_config:
+        cfg = load_config(cfg_path)
         changed = False
         if args.scratch_root:
             cfg["scratch_root"] = os.path.normpath(os.path.expanduser(args.scratch_root))
@@ -246,15 +369,24 @@ def ensure_user_config(args: argparse.Namespace) -> dict:
             cfg["retention_days"] = args.retention_days
             changed = True
         if changed:
-            USER_CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            log(f"[配置] 已更新 {USER_CONFIG_PATH}")
+            cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            log(f"[配置] 已更新 {cfg_path}")
         else:
-            log(f"[配置] 保留现有配置 {USER_CONFIG_PATH}")
+            log(f"[配置] 保留现有配置 {cfg_path}")
         return cfg
 
-    cfg = build_auto_config(args.scratch_root, args.retention_days, args.workspace or [])
-    USER_CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    log(f"[配置] 已生成本机配置 {USER_CONFIG_PATH}（草稿区：{cfg['scratch_root']}）")
+    chosen_root = args.scratch_root
+    if not chosen_root:
+        drives = detect_fixed_drives()
+        recommended = choose_default_scratch_root(drives)
+        if args.auto:
+            chosen_root = recommended
+        else:
+            chosen_root = prompt_scratch_root(recommended, get_drive_infos())
+
+    cfg = build_auto_config(chosen_root, args.retention_days, args.workspace or [])
+    cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    log(f"[配置] 已生成本机配置 {cfg_path}（草稿区：{cfg['scratch_root']}）")
     return cfg
 
 
@@ -589,17 +721,23 @@ def main() -> None:
             pass
 
     ap = argparse.ArgumentParser(description="agent-scratch 跨 Agent 一键安装与同步")
-    ap.add_argument("--scratch-root", default=None, help="指定草稿区路径（如 D:\\AgentScratch）")
+    ap.add_argument("--probe", action="store_true", help="仅探测本机磁盘、推荐路径与已装 Agent（输出 JSON，不做修改）")
+    ap.add_argument("--auto", action="store_true", help="用户已确认采用自动推荐草稿区路径时传入")
+    ap.add_argument("--scratch-root", default=None, help="手动指定草稿区绝对路径（如 D:\\AgentScratch）")
     ap.add_argument("--retention-days", type=int, default=None, help="设置保留天数（默认 7）")
     ap.add_argument("--from-config", default=None, help="从已有 scratch_config.json 导入本机配置")
     ap.add_argument("--workspace", action="append", help="需要自动归集的工作区路径（可多次传入）")
-    ap.add_argument("--reset-config", action="store_true", help="重新自动探测并覆盖本机配置")
+    ap.add_argument("--reset-config", action="store_true", help="重新选择草稿区路径并覆盖本机配置")
     ap.add_argument("--sync-agents", action="store_true", help="仅同步各 Agent 的 Skill 链接、规则锚点与 Hooks")
     ap.add_argument("--skip-hooks", action="store_true", help="不配置 Hook")
     ap.add_argument("--skip-task", action="store_true", help="不注册 Windows 每日计划任务")
     ap.add_argument("--enable-gemini-hook", action="store_true", help="同时为 Gemini CLI 写入 BeforeTool Hook")
     ap.add_argument("--uninstall", action="store_true", help="卸载计划任务、Hooks、锚点与 Skill 链接（不删草稿区数据）")
     ns = ap.parse_args()
+
+    if ns.probe:
+        log(json.dumps(probe_environment(), ensure_ascii=False, indent=2))
+        return
 
     guard_script = str((SKILL_DIR / "scripts" / "scratch_guard.py").resolve())
 
@@ -615,8 +753,9 @@ def main() -> None:
         log("卸载完成（草稿区数据与本机配置文件已保留，未删除）。")
         return
 
-    cfg = load_config() if ns.sync_agents and USER_CONFIG_PATH.exists() else ensure_user_config(ns)
-    root = init_layout(cfg)
+    cfg_path = target_user_config_path()
+    cfg = load_config(cfg_path) if ns.sync_agents and cfg_path.exists() else ensure_user_config(ns)
+    root = init_layout(cfg, config_path=cfg_path)
     log(f"[草稿区] 已初始化：{root}")
 
     sync_skill_links(uninstall=False)

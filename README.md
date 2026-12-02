@@ -26,8 +26,15 @@ git clone https://github.com/Ogurijay/AgentScratch.git "$env:USERPROFILE\.agents
 python "$env:USERPROFILE\.agents\skills\agent-scratch\scripts\install.py"
 ```
 
-安装脚本会自动完成：
-- 自动挑选数据盘并生成本机外置配置 `~/.config/agent-scratch/config.json`（Skill 本体保持零机器硬编码，可随时 `git pull` 更新）；
+### 首次安装的“必问路径”机制
+
+- **你在终端手动运行 `install.py`**：首次安装会先列出本机所有磁盘及剩余空间，交互询问你是选择 **`[1] 自动推荐路径（剩余空间最大的数据盘）`** 还是 **`[2] 手动输入自定义路径`**。
+- **你让任意 AI Agent 帮你安装**：
+  - `SKILL.md` 强制要求 Agent 先运行 `install.py --probe` 探查磁盘，再向你提问确认“自动选择”还是“手动指定”；
+  - 即使某个 Agent 忘记提问直接运行 `install.py`，脚本检测到非交互环境且未传 `--auto` / `--scratch-root` 时也会**硬拦截并以退出码 `2` 中止**，逼着 Agent 先征求你的选择。
+
+确认路径后，安装脚本会自动完成：
+- 生成本机外置配置 `~/.config/agent-scratch/config.json`（Skill 本体保持零机器硬编码，可随时 `git pull` 更新）；
 - 初始化草稿区目录与 `README.md`；
 - 探测本机所有已装 Agent，挂载 Skill 链接、写入常驻规则锚点、配置 Hooks、补齐 Chrome DevTools MCP 目录白名单；
 - 注册每日计划任务 `AgentScratch-sweep-daily`。
@@ -35,7 +42,13 @@ python "$env:USERPROFILE\.agents\skills\agent-scratch\scripts\install.py"
 ### 常用安装参数
 
 ```powershell
-# 指定草稿区位置、保留期与需要自动归集的工作区
+# 只探测本机磁盘、自动推荐路径与已装 Agent（JSON，纯只读）
+python scripts/install.py --probe
+
+# 明确采用自动推荐路径安装（跳过交互提示）
+python scripts/install.py --auto
+
+# 手动指定草稿区位置、保留期与需要自动归集的工作区
 python scripts/install.py --scratch-root D:\AgentScratch --retention-days 7 --workspace D:\Workspace
 
 # 从旧版 scratch_config.json 无损迁移本机规则
@@ -61,4 +74,5 @@ python scripts/scratch_sweep.py --apply           # 正式执行归集与到期�
 
 python tests/test_guard.py                        # 运行多 Agent 拦截测试
 python tests/test_sweep_e2e.py                    # 运行沙盒端到端测试（不碰真实数据）
+python tests/test_install.py                      # 运行安装路径必问与探查测试
 ```

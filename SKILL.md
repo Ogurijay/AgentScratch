@@ -7,6 +7,24 @@ description: 统一管理本机所有 AI Agent（Claude Code、Codex、Antigravi
 
 任何 AI Agent 在本机产生临时文件时，都必须统一放入本机配置的草稿区目录（由 `~/.config/agent-scratch/config.json` 的 `scratch_root` 决定，例如 `E:\AgentScratch` 或 `D:\AgentScratch`），禁止在盘符根目录、代码仓库、项目目录或桌面创建临时文件或目录。
 
+## 首次安装流程（必问用户，禁止静默选盘）
+
+当用户要求在新设备首次安装、初始化或重置（`--reset-config`）本 Skill 时，**无论当前是什么 Agent，都必须先询问用户选择草稿区路径方式，绝不能跳过确认直接静默选盘**：
+
+1. **先探测环境**（纯只读，不做任何修改）：
+   ```powershell
+   python scripts/install.py --probe
+   ```
+   从返回的 JSON 中读取 `drives`（各磁盘及剩余空间）与 `recommended_scratch_root`（自动推荐的剩余空间最大数据盘路径）。
+2. **必须向用户提问确认两种方式之一**：
+   - **选项 1（推荐，自动选择）**：使用系统自动推荐路径 `<recommended_scratch_root>`（附上各磁盘剩余空间供参考）；
+   - **选项 2（手动指定）**：由用户输入自定义的草稿区绝对路径（例如 `D:\MyScratch`）。
+3. **拿到用户明确选择后再执行安装**：
+   - 用户选自动：`python scripts/install.py --auto`
+   - 用户选手动：`python scripts/install.py --scratch-root "<用户指定的绝对路径>"`
+
+> 防呆保护：在非交互环境下直接运行 `python scripts/install.py`（未带 `--auto` 或 `--scratch-root`）时，脚本会自动拦截并以退出码 `2` 中止，提示先向用户确认路径。
+
 ## 核心规则（所有 Agent 统一遵守）
 
 1. **统一存放路径**：`<scratch_root>\<你的agent名>\<YYYYMMDD>-<任务名>\`
@@ -41,8 +59,12 @@ python scripts/scratch_sweep.py --apply
 python scripts/scratch_guard.py --agent <agent名> --check "<路径>"
 python scripts/scratch_guard.py --agent <agent名> --check-cmd "<shell命令>"
 
-# 6. 新装了其他 Agent 或新电脑首次启用时，一键同步所有 Agent 接入与计划任务
-python scripts/install.py
+# 6. 新电脑首次安装：先 --probe 探查磁盘并询问用户选择自动或手动，再执行对应命令
+python scripts/install.py --probe
+python scripts/install.py --auto                           # 用户选自动推荐路径
+python scripts/install.py --scratch-root "<用户指定路径>"    # 用户选手动指定路径
+
+# 7. 日后新装了其他 Agent，一键同步规则与 Hooks（保留已有配置，不重复询问）
 python scripts/install.py --sync-agents
 ```
 
